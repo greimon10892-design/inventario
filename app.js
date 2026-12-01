@@ -173,19 +173,30 @@ function applyRoleRestrictions() {
   }
 }
 
-// ========== FIREBASE: GUARDAR / ELIMINAR (multi-tenant) ==========
-// Todas las operaciones van a /tenants/{tenantId}/{colName}/{id}
+// ========== FIREBASE: GUARDAR / ELIMINAR (híbrido) ==========
+// Con tenant activo → /tenants/{id}/{col}
+// Sin tenant (modo clásico) → /{col} (colecciones raíz originales)
 async function saveToFirebase(colName, item) {
   if (!db) return;
   try {
-    await tenantSave(colName, item);
+    if (getActiveTenant()) {
+      await tenantSave(colName, item);
+    } else {
+      const { id, ...data } = item;
+      await setDoc(doc(db, colName, id), { ...data, updatedAt: serverTimestamp() });
+    }
   } catch (e) { console.warn('Error Firebase:', e.message); }
 }
 
 async function deleteFromFirebase(colName, id) {
   if (!db) return;
-  try { await tenantDelete(colName, id); }
-  catch (e) { console.warn('Error Firebase:', e.message); }
+  try {
+    if (getActiveTenant()) {
+      await tenantDelete(colName, id);
+    } else {
+      await deleteDoc(doc(db, colName, id));
+    }
+  } catch (e) { console.warn('Error Firebase:', e.message); }
 }
 
 
@@ -328,6 +339,85 @@ window.abrirModalCrearAdmin = function() {
     showToast('✅ Admin "' + name + '" creado correctamente', 'success');
   });
 };
+
+// ========== SYNC CLÁSICO — colecciones raíz originales (sin tenant) ==========
+// Se usa cuando no hay ?tenant= en la URL.
+// Compatible con todos los datos y usuarios ya existentes en Firebase.
+function iniciarSyncClasico() {
+  if (!db) { hideSplash(); mostrarPantallaLogin(); return; }
+
+  // Productos
+  onSnapshot(collection(db, 'products'), snap => {
+    products = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    updateSummary(); renderInventory(); renderSaleProductList(); renderMovements();
+  }, err => console.warn('[clasico:products]', err.message));
+
+  // Movimientos
+  onSnapshot(collection(db, 'movements'), snap => {
+    movements = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => new Date(b.date) - new Date(a.date));
+    updateSummary(); renderMovements();
+  }, err => console.warn('[clasico:movements]', err.message));
+
+  // Proyectos
+  onSnapshot(collection(db, 'projects'), snap => {
+    projects = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderProjects();
+  }, err => console.warn('[clasico:projects]', err.message));
+
+  // Settings globales
+  onSnapshot(doc(db, 'settings', 'global'), snap => {
+    if (snap.exists()) aplicarAjustesTienda(snap.data());
+  }, err => console.warn('[clasico:settings]', err.message));
+
+  // Usuarios — un solo listener que también gestiona el arranque del login
+  const savedUserId = localStorage.getItem('active_user_id');
+  let loginMostrado = false;
+
+  onSnapshot(collection(db, 'users'), snap => {
+    users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    // Actualizar usuario activo en tiempo real
+    const me = users.find(u => u.id === activeUser.id);
+    if (me) {
+      activeUser = me;
+      applyRoleRestrictions();
+      aplicarTemaUsuario(me);
+    }
+    renderUsers();
+
+    // Selector de usuario en ajustes
+    const sel = document.getElementById('s-active-user');
+    if (sel) {
+      const cur = sel.value || activeUser.id;
+      sel.innerHTML = users.map(u =>
+        '<option value="' + u.id + '"' + (u.id === cur ? ' selected' : '') + '>' +
+        u.name + ' (' + u.role + ')</option>'
+      ).join('');
+    }
+
+    // Primera carga — decidir si entrar directo o mostrar login
+    if (!loginMostrado) {
+      loginMostrado = true;
+      const sesionGuardada = users.find(u => u.id === savedUserId);
+      if (sesionGuardada) {
+        activeUser = sesionGuardada;
+        aplicarTemaUsuario(sesionGuardada);
+        applyRoleRestrictions();
+        hideSplash();
+        navigate('panel');
+      } else {
+        hideSplash();
+        mostrarPantallaLogin();
+      }
+    }
+  }, err => {
+    console.warn('[clasico:users]', err.message);
+    hideSplash();
+    mostrarPantallaLogin();
+  });
+}
+
 
 // ========== SYNC FIREBASE — TIEMPO REAL COMPLETO (multi-tenant) ==========
 // Todos los listeners apuntan a /tenants/{tenantId}/{colección}
@@ -1493,11 +1583,15 @@ function aplicarTemaUsuario(user) {
 // Guarda tema y acento en el documento del usuario en Firestore (users/{id})
 // El listener onSnapshot de users lo recibe en TODOS sus dispositivos al instante
 async function guardarTemaUsuario(theme, accent) {
-  if (!activeUser.id || !db || !getActiveTenant()) return;
+  if (!activeUser.id || !db) return;
   try {
     localStorage.setItem('theme',  theme);
     localStorage.setItem('accent', accent);
-    await setDoc(tenantDoc('users', activeUser.id), { theme, accent }, { merge: true });
+    if (getActiveTenant()) {
+      await setDoc(tenantDoc('users', activeUser.id), { theme, accent }, { merge: true });
+    } else {
+      await setDoc(doc(db, 'users', activeUser.id), { theme, accent }, { merge: true });
+    }
     activeUser.theme  = theme;
     activeUser.accent = accent;
   } catch(e) { console.warn('[guardar tema]', e.message); }
@@ -1514,7 +1608,11 @@ function aplicarSettingsVisual(data) {
 async function guardarAjustesEnFirebase(datos) {
   if (!db) return;
   try {
-    await setDoc(tenantDoc('settings', 'global'), datos, { merge: true });
+    if (getActiveTenant()) {
+      await setDoc(tenantDoc('settings', 'global'), datos, { merge: true });
+    } else {
+      await setDoc(doc(db, 'settings', 'global'), datos, { merge: true });
+    }
   } catch(e) { console.warn('[guardar ajustes]', e.message); }
 }
 
@@ -2352,27 +2450,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   navigate('panel');
   setTimeout(hideSplash, 600);
 
-  // ── Arranque multi-tenant ────────────────────────────────────────────────
-  // Prioridad: 1) ?tenant=xxx en la URL  2) localStorage  3) buscar por email
+  // ── Arranque — compatible con datos existentes ───────────────────────────
+  // Si viene ?tenant=xxx en la URL → modo multi-tenant (nuevo)
+  // Si no viene → modo clásico con la colección users original (compatible)
 
-  // Leer tenantId de la URL si viene
-  const _urlParams    = new URLSearchParams(window.location.search);
+  const _urlParams     = new URLSearchParams(window.location.search);
   const _tenantFromUrl = _urlParams.get('tenant');
-  if (_tenantFromUrl) {
-    setActiveTenant(_tenantFromUrl);
-  }
 
-  const savedTenantId = getActiveTenant();
-  if (savedTenantId && db) {
-    // Tenant conocido — iniciar sync y luego mostrar login
-    iniciarSync();
+  if (_tenantFromUrl) {
+    // ── Modo multi-tenant: tenant viene en la URL ──────────────────────────
+    setActiveTenant(_tenantFromUrl);
+    iniciarSync(); // escucha /tenants/{id}/users, products, etc.
     const unsubWait = onSnapshot(tenantCol('users'), snap => {
       users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      unsubWait(); // desuscribir — iniciarSync ya tiene su propio listener
+      unsubWait();
       const savedUserId = localStorage.getItem('active_user_id');
       const me = users.find(u => u.id === savedUserId);
       if (me) {
-        // Sesión activa guardada → entrar directo
         activeUser = me;
         aplicarTemaUsuario(me);
         applyRoleRestrictions();
@@ -2384,12 +2478,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }, err => {
       hideSplash();
-      mostrarPantallaBuscarTenant('Error al cargar datos. Verifica tu enlace de acceso.');
+      mostrarPantallaLogin('Error al cargar datos del tenant.');
     });
+
   } else {
-    // Sin tenant — pedir email para identificar el tenant
-    hideSplash();
-    mostrarPantallaBuscarTenant();
+    // ── Modo clásico: sin tenant en URL — usa colecciones raíz originales ──
+    // Compatible con los usuarios y datos que ya existían en Firebase
+    iniciarSyncClasico();
   }
 
   // Crear proyecto en blanco (Admin y SuperAdmin)
