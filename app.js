@@ -556,13 +556,11 @@ function renderInventory() {
     return;
   }
   tbody.innerHTML = list.map(p => {
-    const gain = (p.sellPrice || 0) - (p.buyPrice || 0);
-    const badge = p.category === 'dulce'
-      ? '<span class="badge badge-dulce">Dulce</span>'
-      : '<span class="badge badge-pulsera">Pulsera</span>';
+    const gain  = (p.sellPrice || 0) - (p.buyPrice || 0);
+    const badge = badgeCategoria(p.category);
     const imgCell = p.img
       ? '<img src="' + p.img + '" style="width:36px;height:36px;object-fit:cover;border-radius:6px;flex-shrink:0" />'
-      : '<div style="width:36px;height:36px;border-radius:6px;background:var(--surface2);flex-shrink:0"></div>';
+      : '<div style="width:36px;height:36px;border-radius:6px;background:var(--surface2);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:1.1rem">' + getCategoria(p.category).emoji + '</div>';
     return '<tr>' +
       '<td><div style="display:flex;align-items:center;gap:10px">' + imgCell +
         '<div><div class="td-name">' + escapeHtml(p.name) + '</div>' +
@@ -787,7 +785,7 @@ function renderSaleProductList() {
     const noStock = (p.stock || 0) <= 0;
     const imgBlock = p.img
       ? '<img src="' + p.img + '" style="width:44px;height:44px;object-fit:cover;border-radius:8px;flex-shrink:0" />'
-      : '<div style="width:44px;height:44px;border-radius:8px;background:var(--surface2);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:1.2rem">' + (p.category === 'dulce' ? '🍬' : '📿') + '</div>';
+      : '<div style="width:44px;height:44px;border-radius:8px;background:var(--surface2);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:1.2rem">' + getCategoria(p.category).emoji + '</div>';
     return '<div class="sale-product-item ' + (qty > 0 ? 'in-cart' : '') + ' ' + (noStock ? 'out-of-stock' : '') + '" data-id="' + p.id + '">' +
       '<div style="display:flex;align-items:center;gap:10px;flex:1">' + imgBlock +
         '<div class="sale-product-info">' +
@@ -1519,6 +1517,10 @@ function aplicarAjustesTienda(data) {
   if (data.storeSubtitle) {
     document.querySelectorAll('.brand-sub, .mobile-brand-sub').forEach(el => el.textContent = data.storeSubtitle);
   }
+  // Categorías — se sincronizan en tiempo real desde Firestore
+  if (data.categories !== undefined) {
+    aplicarCategorias(data.categories);
+  }
   if ('logoSidebar' in data) applyLogoSidebar(data.logoSidebar || null);
   if ('logoMobile'  in data) applyLogoMobile(data.logoMobile   || null);
   if ('bgImage' in data) {
@@ -1616,10 +1618,172 @@ async function guardarAjustesEnFirebase(datos) {
   } catch(e) { console.warn('[guardar ajustes]', e.message); }
 }
 
+// ========== CATEGORÍAS DINÁMICAS ==========
+// Se guardan en settings/global → categories: [{id, name, emoji, color}]
+// Categorías por defecto usadas si el cliente aún no tiene ninguna configurada
+const CATEGORIAS_DEFAULT = [
+  { id: 'dulce',   name: 'Dulces',   emoji: '🍬', color: '#e07b39' },
+  { id: 'pulsera', name: 'Pulseras', emoji: '📿', color: '#8b5cf6' }
+];
+
+let categorias = [...CATEGORIAS_DEFAULT]; // se sobreescribe cuando llegan de Firestore
+
+// Devuelve la categoría completa dado su id
+function getCategoria(id) {
+  return categorias.find(c => c.id === id) || { id, name: id, emoji: '📦', color: '#7a7570' };
+}
+
+// Genera el badge HTML para una categoría
+function badgeCategoria(catId) {
+  const c = getCategoria(catId);
+  return '<span style="display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:100px;font-size:0.72rem;font-weight:700;background:' +
+    c.color + '22;color:' + c.color + '">' + c.emoji + ' ' + escapeHtml(c.name) + '</span>';
+}
+
+// Rellena todos los selects y filtros de categoría en la UI
+function poblarSelectsCategorias() {
+  // Select de filtro en tabla de productos
+  const filtro = document.getElementById('filter-category');
+  if (filtro) {
+    const val = filtro.value;
+    filtro.innerHTML = '<option value="">Todas las categorías</option>' +
+      categorias.map(c => '<option value="' + c.id + '"' + (c.id === val ? ' selected' : '') + '>' + c.emoji + ' ' + escapeHtml(c.name) + '</option>').join('');
+  }
+
+  // Select del formulario de nuevo/editar producto
+  const fCat = document.getElementById('f-category');
+  if (fCat) {
+    const val = fCat.value;
+    fCat.innerHTML = '<option value="">— Selecciona categoría —</option>' +
+      categorias.map(c => '<option value="' + c.id + '"' + (c.id === val ? ' selected' : '') + '>' + c.emoji + ' ' + escapeHtml(c.name) + '</option>').join('');
+  }
+
+  // Botones de filtro en ventas
+  const catFilter = document.getElementById('sale-cat-filter');
+  if (catFilter) {
+    const activo = catFilter.querySelector('.scat-btn.active')?.dataset.cat || '';
+    catFilter.innerHTML = '<button class="scat-btn active" data-cat="">Todos</button>' +
+      categorias.map(c =>
+        '<button class="scat-btn' + (c.id === activo ? ' active' : '') + '" data-cat="' + c.id + '">' +
+        c.emoji + ' ' + escapeHtml(c.name) + '</button>'
+      ).join('');
+    // Re-conectar listeners
+    catFilter.querySelectorAll('.scat-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        catFilter.querySelectorAll('.scat-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        renderSaleProductList();
+      });
+    });
+  }
+}
+
+// Aplica las categorías recibidas desde Firestore
+function aplicarCategorias(cats) {
+  if (Array.isArray(cats) && cats.length > 0) {
+    categorias = cats;
+  } else {
+    categorias = [...CATEGORIAS_DEFAULT];
+  }
+  poblarSelectsCategorias();
+  // Re-renderizar tablas para actualizar badges
+  renderInventory();
+  renderSaleProductList();
+}
+
+// Guarda las categorías en Firestore
+async function guardarCategorias() {
+  await guardarAjustesEnFirebase({ categories: categorias, updatedAt: new Date().toISOString() });
+}
+
+// Renderiza la lista de categorías en la sección de Ajustes
+function renderCategoriasEnAjustes() {
+  const container = document.getElementById('categorias-list');
+  if (!container) return;
+
+  if (categorias.length === 0) {
+    container.innerHTML = '<div style="color:var(--muted);font-size:0.82rem;padding:8px 0">Sin categorías. Agrega la primera.</div>';
+    return;
+  }
+
+  container.innerHTML = categorias.map((c, idx) => `
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)">
+      <input type="color" value="${c.color}" title="Color"
+        style="width:36px;height:36px;border:none;border-radius:8px;cursor:pointer;background:none;padding:2px"
+        onchange="window.cambiarColorCategoria(${idx}, this.value)" />
+      <input type="text" value="${c.emoji}" maxlength="2" title="Emoji"
+        style="width:48px;text-align:center;font-size:1.3rem;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text)"
+        onchange="window.cambiarEmojiCategoria(${idx}, this.value)" />
+      <input type="text" value="${escapeHtml(c.name)}"
+        style="flex:1;padding:8px 12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:inherit"
+        onchange="window.cambiarNombreCategoria(${idx}, this.value)"
+        placeholder="Nombre de la categoría" />
+      <button onclick="window.eliminarCategoria(${idx})"
+        style="background:none;border:1px solid var(--border);border-radius:8px;padding:7px 10px;cursor:pointer;color:var(--muted);font-size:0.8rem"
+        title="Eliminar">✕</button>
+    </div>`).join('');
+}
+
+// Handlers de edición de categorías
+window.cambiarNombreCategoria = async function(idx, val) {
+  if (!categorias[idx]) return;
+  categorias[idx].name = val.trim() || categorias[idx].name;
+  await guardarCategorias();
+  poblarSelectsCategorias();
+};
+window.cambiarEmojiCategoria = async function(idx, val) {
+  if (!categorias[idx]) return;
+  categorias[idx].emoji = val || '📦';
+  await guardarCategorias();
+  poblarSelectsCategorias();
+  renderInventory();
+};
+window.cambiarColorCategoria = async function(idx, val) {
+  if (!categorias[idx]) return;
+  categorias[idx].color = val;
+  await guardarCategorias();
+  renderInventory();
+  renderCategoriasEnAjustes();
+};
+window.eliminarCategoria = async function(idx) {
+  const c = categorias[idx];
+  if (!c) return;
+  const usados = products.filter(p => p.category === c.id).length;
+  if (usados > 0 && !confirm(`La categoría "${c.name}" tiene ${usados} productos. ¿Eliminar de todas formas?`)) return;
+  categorias.splice(idx, 1);
+  await guardarCategorias();
+  renderCategoriasEnAjustes();
+  poblarSelectsCategorias();
+  renderInventory();
+  showToast('Categoría eliminada', 'normal');
+};
+
 function loadSettingsUI() {
   renderProjects();
   const grupoProyectos = document.getElementById('settings-proyectos-group');
   if (grupoProyectos) grupoProyectos.style.display = isAdmin() ? '' : 'none';
+
+  // Categorías personalizables
+  renderCategoriasEnAjustes();
+  // Conectar botón "Nueva categoría" una sola vez
+  const btnNueva = document.getElementById('btn-nueva-categoria');
+  if (btnNueva && !btnNueva._wired) {
+    btnNueva._wired = true;
+    btnNueva.addEventListener('click', async () => {
+      const nombre = prompt('Nombre de la nueva categoría:');
+      if (!nombre || !nombre.trim()) return;
+      const emoji = prompt('Emoji para esta categoría (ej: 👗):') || '📦';
+      const id = nombre.trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+      if (categorias.find(c => c.id === id)) {
+        showToast('Ya existe una categoría con ese nombre', 'error'); return;
+      }
+      categorias.push({ id, name: nombre.trim(), emoji: emoji.trim() || '📦', color: '#e07b39' });
+      await guardarCategorias();
+      renderCategoriasEnAjustes();
+      poblarSelectsCategorias();
+      showToast('✅ Categoría "' + nombre.trim() + '" creada', 'success');
+    });
+  }
 
   const name     = localStorage.getItem('store_name')     || 'Inventario';
   const subtitle = localStorage.getItem('store_subtitle') || 'Dulces & Pulseras';
@@ -1885,7 +2049,7 @@ function buildReportHTML(title, subtitle, sales) {
 
   const tableRows = rows.map(r =>
     '<tr><td><span class="td-name">' + escapeHtml(r.name) + '</span></td>' +
-    '<td><span class="badge ' + (r.category === 'dulce' ? 'badge-dulce' : 'badge-pulsera') + '">' + (r.category === 'dulce' ? 'Dulce' : 'Pulsera') + '</span></td>' +
+    '<td>' + badgeCategoria(r.category) + '</td>' +
     '<td>' + r.qty + '</td><td>' + fmt(r.revenue) + '</td>' +
     (showGain ? '<td class="td-gain">' + fmt(r.gain) + '</td>' : '') +
     '</tr>'
@@ -2008,7 +2172,12 @@ document.getElementById('btn-logout')?.addEventListener('click', () => {
 let bulkParsed = [];
 
 document.getElementById('bulk-download-template')?.addEventListener('click', () => {
-  const csv = ['nombre,categoria,stock,precio_compra,precio_venta,descripcion','Mazapán de Rosa,dulce,20,5,12,Dulce tradicional','Pulsera Chaquira,pulsera,10,20,55,Pulsera de chaquiras'].join('\n');
+  const catNombres = categorias.map(c => c.id).join('/') || 'categoria1/categoria2';
+  const ejemplo1   = categorias[0] ? categorias[0].name + ' ejemplo,'+categorias[0].id+',20,5,12,Descripción opcional' : 'Producto ejemplo,cat1,20,5,12,Descripción';
+  const ejemplo2   = categorias[1] ? categorias[1].name + ' ejemplo,'+categorias[1].id+',10,20,55,Descripción opcional' : '';
+  const lineas     = ['nombre,categoria,stock,precio_compra,precio_venta,descripcion', ejemplo1];
+  if (ejemplo2) lineas.push(ejemplo2);
+  const csv = lineas.join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' }));
   a.download = 'plantilla_productos.csv'; a.click();
@@ -2030,7 +2199,10 @@ function parseBulkCSV(text) {
   bulkParsed = [];
   for (let i = start; i < lines.length; i++) {
     const cols = lines[i].split(',').map(c => c.replace(/^"|"$/g, '').trim());
-    const cat  = cols[1]?.toLowerCase().includes('dulce') ? 'dulce' : cols[1]?.toLowerCase().includes('pulsera') ? 'pulsera' : '';
+    const cat  = categorias.find(c =>
+      cols[1]?.toLowerCase().includes(c.id.toLowerCase()) ||
+      cols[1]?.toLowerCase().includes(c.name.toLowerCase())
+    )?.id || '';
     const row  = { name: cols[0]||'', category: cat, stock: parseInt(cols[2])||0, buyPrice: parseFloat(cols[3])||0, sellPrice: parseFloat(cols[4])||0, desc: cols[5]||'', _line: i+1, _errors: [] };
     if (!row.name)     row._errors.push('Nombre vacío');
     if (!row.category) row._errors.push('Categoría inválida');
@@ -2312,6 +2484,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   applyTheme();
   initReportSelectors();
+  // Poblar selects con las categorías por defecto hasta que lleguen de Firestore
+  poblarSelectsCategorias();
 
   // Aplicar nombre/subtítulo guardados (carga rápida antes de que llegue Firestore)
   const savedName = localStorage.getItem('store_name');

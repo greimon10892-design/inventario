@@ -230,8 +230,6 @@
         <input type="text" id="search" placeholder="Buscar producto…" autocomplete="off" />
         <select id="filter-category">
           <option value="">Todas las categorías</option>
-          <option value="dulce">Dulces Típicos</option>
-          <option value="pulsera">Pulseras Artesanales</option>
         </select>
         <label class="btn-upload" for="bulk-file" title="Carga masiva CSV">⬆ Carga masiva</label>
         <input type="file" id="bulk-file" accept=".csv,.txt" style="display:none" />
@@ -362,8 +360,7 @@
             <div class="form-group">
               <label>Categoría</label>
               <select id="f-category" required>
-                <option value="dulce">Dulce Típico</option>
-                <option value="pulsera">Pulsera Artesanal</option>
+                <option value="">— Selecciona categoría —</option>
               </select>
             </div>
             <div class="form-group">
@@ -623,6 +620,21 @@
         </div>
       </div>
 
+      <!-- Categorías -->
+      <div class="settings-group">
+        <div class="settings-group-title">Categorías de productos</div>
+        <div class="settings-row">
+          <div class="settings-info">
+            <span class="settings-label">Gestiona las categorías</span>
+            <span class="settings-desc">Cada categoría tendrá su propio filtro, badge y emoji en el catálogo</span>
+          </div>
+          <div class="settings-control">
+            <button class="btn-ghost-sm" id="btn-nueva-categoria">➕ Nueva categoría</button>
+          </div>
+        </div>
+        <div id="categorias-list" style="padding:0 20px 16px"></div>
+      </div>
+
       <!-- Privilegios -->
       <div class="settings-group">
         <div class="settings-group-title">Privilegios por Rol</div>
@@ -756,10 +768,8 @@
           <div class="sale-product-panel">
             <div class="sale-search-bar">
               <input type="text" id="sale-search" placeholder="Buscar producto…" autocomplete="off" />
-              <div class="sale-cat-filter">
+              <div class="sale-cat-filter" id="sale-cat-filter">
                 <button class="scat-btn active" data-cat="">Todos</button>
-                <button class="scat-btn" data-cat="dulce">🍬 Dulces</button>
-                <button class="scat-btn" data-cat="pulsera">📿 Pulseras</button>
               </div>
             </div>
             <div id="sale-product-list"></div>
@@ -933,7 +943,7 @@
   </div>
 
   <!-- Scripts - ELIMINÉ EL SERVICE WORKER PROBLEMÁTICO -->
-  <script type="module" src="app.js?v=15"></script>
+  <script type="module" src="app.js?v=16"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })

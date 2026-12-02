@@ -1,5 +1,5 @@
-// sw.js - Service Worker v15
-const CACHE_NAME = 'inventario-v15';
+// sw.js - Service Worker v16
+const CACHE_NAME = 'inventario-v16';
 
 self.addEventListener('install', () => self.skipWaiting());
 
